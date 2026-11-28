@@ -263,6 +263,73 @@ TEST_CASE("readdir with large number of files", "[littlefs][timeout=30]")
     test_teardown();
 }
 
+/* Returns true when the block holds the bytes of `name`. */
+static bool test_block_has(const uint8_t *block, size_t size, const char *name)
+{
+    const size_t len = strlen(name);
+    for (size_t i = 0; i + len <= size; i++) {
+        if (memcmp(&block[i], name, len) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+TEST_CASE("readdir_r returns the error number when a directory read fails", "[littlefs]")
+{
+    test_setup();
+    const char dir_path[] = littlefs_base_path "/rd";
+    const int entries = 300; /* more than one metadata pair */
+    char path[64];
+    TEST_ASSERT_EQUAL(0, mkdir(dir_path, 0755));
+    for (int i = 0; i < entries; i++) {
+        snprintf(path, sizeof(path), "%s/entry-%03d", dir_path, i);
+        test_littlefs_create_file_with_text(path, "");
+    }
+
+    DIR *dir = opendir(dir_path);
+    TEST_ASSERT_NOT_NULL(dir);
+    struct dirent entry;
+    struct dirent *out = NULL;
+    TEST_ASSERT_EQUAL(0, readdir_r(dir, &entry, &out));
+    TEST_ASSERT_NOT_NULL(out);
+
+    /* Erase the blocks of the last name only, so that a later metadata read fails. */
+    const esp_partition_t *part = esp_partition_find_first(ESP_PARTITION_TYPE_DATA,
+            ESP_PARTITION_SUBTYPE_ANY, littlefs_test_partition_label);
+    TEST_ASSERT_NOT_NULL(part);
+    const size_t block_size = part->erase_size;
+    uint8_t *block = malloc(block_size);
+    TEST_ASSERT_NOT_NULL(block);
+    int erased = 0;
+    for (size_t offset = 0; offset < part->size; offset += block_size) {
+        TEST_ESP_OK(esp_partition_read(part, offset, block, block_size));
+        if (test_block_has(block, block_size, "entry-299") && !test_block_has(block, block_size, "entry-000")) {
+            TEST_ESP_OK(esp_partition_erase_range(part, offset, block_size));
+            erased++;
+        }
+    }
+    free(block);
+    TEST_ASSERT_GREATER_THAN(0, erased);
+
+    /* A listing of the root drops the read cache of the erased blocks. */
+    DIR *root = opendir(littlefs_base_path);
+    TEST_ASSERT_NOT_NULL(root);
+    while (readdir(root) != NULL) {
+    }
+    TEST_ASSERT_EQUAL(0, closedir(root));
+
+    int rc;
+    do {
+        rc = readdir_r(dir, &entry, &out);
+    } while (rc == 0 && out != NULL);
+    TEST_ASSERT_EQUAL(EBADMSG, rc);
+    TEST_ASSERT_EQUAL(EBADMSG, errno);
+    TEST_ASSERT_EQUAL(0, closedir(dir));
+
+    test_teardown();
+}
+
 TEST_CASE("can opendir root directory of FS", "[littlefs]")
 {
     test_setup();

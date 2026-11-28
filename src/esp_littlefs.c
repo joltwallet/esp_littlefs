@@ -2560,7 +2560,7 @@ static int vfs_littlefs_readdir_r(void* ctx, DIR* pdir,
 #else
         ESP_LOGV(ESP_LITTLEFS_TAG, "Failed to readdir \"%s\". Error %d", dir->path, res);
 #endif
-        return -1;
+        return lfs_errno_remap(res);
     }
 
     if(info.type == LFS_TYPE_REG) {
