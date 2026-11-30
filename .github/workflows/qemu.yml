@@ -1,0 +1,40 @@
+name: QEMU tests
+
+on:
+  push:
+    branches:
+      - master
+  pull_request:  # any base branch, so stacked PRs get CI too
+
+jobs:
+  qemu-tests:
+    timeout-minutes: 60
+    runs-on: ubuntu-latest
+    container: espressif/idf:release-v6.0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install QEMU
+        shell: bash
+        run: |
+          apt-get update
+          apt-get install -y libgcrypt20 libglib2.0-0 libpixman-1-0 libsdl2-2.0-0 libslirp0
+          python3 "$IDF_PATH/tools/idf_tools.py" install qemu-xtensa
+
+      - name: Build test app
+        shell: bash
+        working-directory: test_apps
+        run: |
+          . "$IDF_PATH/export.sh"
+          idf.py set-target esp32
+          idf.py build
+
+      - name: Run tests in QEMU
+        shell: bash
+        working-directory: test_apps
+        # Benchmarks are skipped: QEMU timing says nothing about real flash.
+        run: |
+          . "$IDF_PATH/export.sh"
+          python run_qemu.py --tests '![littlefs_benchmark]'
