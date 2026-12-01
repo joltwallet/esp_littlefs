@@ -43,6 +43,8 @@ def run(qemu, image, tests, timeout):
     state = "boot"
     start = time.monotonic()
     last_enter = 0.0
+    selection = tests.encode() + b"\n"
+    sent_pos = sent_at = run_pos = 0
     try:
         while time.monotonic() - start < timeout:
             ready, _, _ = select.select([proc.stdout], [], [], 1)
@@ -67,13 +69,44 @@ def run(qemu, image, tests, timeout):
                     proc.stdin.flush()
                     last_enter = time.monotonic()
             elif state == "menu":
-                proc.stdin.write(tests.encode() + b"\n")
+                # unity_gets() flushes the RX buffer before reading, so the
+                # selection can be dropped (wholly or in part) if it lands
+                # before that flush. Unity echoes what it reads; wait for the
+                # full selection to come back before trusting the run.
+                proc.stdin.write(selection)
                 proc.stdin.flush()
-                state = "running"
+                sent_pos = len(buf)
+                sent_at = time.monotonic()
+                state = "selecting"
+            elif state == "selecting":
+                # The prompt's own line break may still be in flight.
+                reply = buf[sent_pos:].lstrip(b"\r\n")
+                line_end = reply.find(b"\n")
+                if line_end >= 0:
+                    if reply[:line_end].strip() == selection.strip():
+                        state = "running"
+                        run_pos = len(buf) - len(reply) + line_end
+                    else:
+                        # Only a tail of the selection was read; let that
+                        # command finish, then send the selection again.
+                        state = "garbled"
+                elif not reply and time.monotonic() - sent_at > 3:
+                    # Nothing echoed: the whole selection was flushed.
+                    state = "menu"
+            elif state == "garbled":
+                # A bare newline reprints the menu; anything else runs as a
+                # command and ends with "Enter next test".
+                after = buf[sent_pos:]
+                if b"Enter next test" in after or b"Enter test for running" in after:
+                    state = "menu"
             elif state == "running":
-                match = SUMMARY.search(buf)
+                match = SUMMARY.search(buf, run_pos)
                 if match:
-                    return 0 if int(match.group(2)) == 0 else 1
+                    tests_run, failures = int(match.group(1)), int(match.group(2))
+                    if tests_run == 0:
+                        print(f"\nNo tests matched {tests!r}", file=sys.stderr)
+                        return 1
+                    return 0 if failures == 0 else 1
         print(f"\nTimed out after {timeout}s (state: {state})", file=sys.stderr)
         return 1
     finally:
@@ -86,7 +119,7 @@ def main():
     parser.add_argument("--build-dir", default="build")
     parser.add_argument("--tests", default="![littlefs_benchmark]",
                         help="Unity menu input: '*', a test number, '[tag]' or '![tag]'")
-    parser.add_argument("--timeout", type=float, default=2400, help="seconds")
+    parser.add_argument("--timeout", type=float, default=3000, help="seconds")
     parser.add_argument("--qemu", default=shutil.which("qemu-system-xtensa"))
     args = parser.parse_args()
 
