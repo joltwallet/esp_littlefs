@@ -287,6 +287,21 @@ idf.py -p YOUR_PORT_HERE flash monitor
 
 Once running, press Enter to see the test menu. You can run all tests by typing `*` or run specific tests by name or number.
 
+### Running the tests in QEMU
+
+The test app also runs on the ESP32 in [Espressif's QEMU](https://github.com/espressif/qemu), with no board. CI does this on every pull request. To run it locally:
+
+```
+python $IDF_PATH/tools/idf_tools.py install qemu-xtensa
+. $IDF_PATH/export.sh  # re-export so qemu-system-xtensa is on PATH
+cd test_apps
+idf.py set-target esp32
+idf.py build
+python run_qemu.py
+```
+
+`run_qemu.py` skips the benchmarks by default. Pass `--tests` to choose what to run, using the same input as the Unity menu (`*`, a test number, `[tag]` or `![tag]`). On macOS, QEMU needs `brew install libgcrypt glib pixman sdl2 libslirp`. QEMU emulates flash but not SD cards, so SD card support still needs hardware.
+
 # Breaking Changes
 
 * July 22, 2020 - Changed attribute type for file timestamp from `0` to `0x74` ('t' ascii value).
