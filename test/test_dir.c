@@ -263,6 +263,157 @@ TEST_CASE("readdir with large number of files", "[littlefs][timeout=30]")
     test_teardown();
 }
 
+/* Opt in locally; the v5.x unit-test-app doesn't load this repo's sdkconfig.defaults. */
+#define ESP_LITTLEFS_RAW_API
+#include "lfs.h"
+
+/* Long names and inline contents fill the log of a metadata pair in about 8
+ * files, and its first compaction already splits it in 2. A dozen files keep
+ * a margin over that while staying under the second split, so the setup costs
+ * 1 split instead of the many compactions that hundreds of empty files with
+ * short names take (each one is slow under QEMU). The contents stay inline
+ * only while they fit in LITTLEFS_CACHE_SIZE; the preconditions below fail
+ * if a configuration stops the split. */
+#define RD_ENTRIES   12
+#define RD_TEXT_LEN  200
+#define RD_MAX_PAIRS 8
+
+static void rd_entry_name(char *buf, size_t size, int i)
+{
+    snprintf(buf, size, "entry-%02d-a-long-name-that-fills-the-metadata-pair-quickly", i);
+}
+
+static bool rd_pair_has(const lfs_block_t pair[2], lfs_block_t block)
+{
+    return pair[0] == block || pair[1] == block;
+}
+
+static bool rd_pair_equal(const lfs_block_t a[2], const lfs_block_t b[2])
+{
+    return rd_pair_has(a, b[0]) && rd_pair_has(a, b[1]);
+}
+
+TEST_CASE("readdir_r returns the error number when a directory read fails", "[littlefs][timeout=60]")
+{
+    const char dir_path[] = littlefs_base_path "/rd";
+    char name[64];
+    char path[96];
+    char *text = malloc(RD_TEXT_LEN + 1);
+    TEST_ASSERT_NOT_NULL(text);
+    memset(text, 'x', RD_TEXT_LEN);
+    text[RD_TEXT_LEN] = '\0';
+
+    test_setup();
+    TEST_ASSERT_EQUAL(0, mkdir(dir_path, 0755));
+    for (int i = 0; i < RD_ENTRIES; i++) {
+        rd_entry_name(name, sizeof(name), i);
+        snprintf(path, sizeof(path), "%s/%s", dir_path, name);
+        test_littlefs_create_file_with_text(path, text);
+    }
+    free(text);
+    /* The raw API and the VFS must not share a mounted partition. */
+    test_teardown();
+
+    /* Map each entry to the metadata pair that holds it. A directory keeps
+     * its entries in name order, so pair 0 holds the first pair_entries[0]. */
+    struct lfs_config cfg;
+    lfs_t lfs;
+    lfs_dir_t ldir;
+    struct lfs_info info;
+    lfs_block_t pairs[RD_MAX_PAIRS][2];
+    int pair_entries[RD_MAX_PAIRS] = { 0 };
+    int npairs = 0;
+    int nentries = 0;
+    int res;
+    test_littlefs_get_raw_cfg(&cfg);
+    TEST_ASSERT_EQUAL(LFS_ERR_OK, lfs_mount(&lfs, &cfg));
+    TEST_ASSERT_EQUAL(LFS_ERR_OK, lfs_dir_open(&lfs, &ldir, "rd"));
+    while ((res = lfs_dir_read(&lfs, &ldir, &info)) > 0) {
+        if (strcmp(info.name, ".") == 0 || strcmp(info.name, "..") == 0) {
+            continue;
+        }
+        if (npairs == 0 || !rd_pair_equal(pairs[npairs - 1], ldir.m.pair)) {
+            TEST_ASSERT_LESS_THAN(RD_MAX_PAIRS, npairs);
+            pairs[npairs][0] = ldir.m.pair[0];
+            pairs[npairs][1] = ldir.m.pair[1];
+            npairs++;
+        }
+        rd_entry_name(name, sizeof(name), nentries);
+        TEST_ASSERT_EQUAL_STRING(name, info.name);
+        pair_entries[npairs - 1]++;
+        nentries++;
+    }
+    TEST_ASSERT_EQUAL(0, res);
+    TEST_ASSERT_EQUAL(LFS_ERR_OK, lfs_dir_close(&lfs, &ldir));
+    TEST_ASSERT_EQUAL(LFS_ERR_OK, lfs_unmount(&lfs));
+    TEST_ASSERT_EQUAL(RD_ENTRIES, nentries);
+    for (int i = 0; i < npairs; i++) {
+        printf("rd pair %d {0x%x, 0x%x} holds %d of %d entries\n", i,
+               (unsigned) pairs[i][0], (unsigned) pairs[i][1], pair_entries[i], nentries);
+    }
+
+    /* Preconditions: without a second pair, or with one that shares a block
+     * with the first pair or the superblock, the read below would not hit
+     * the error this test is about. */
+    TEST_ASSERT_GREATER_OR_EQUAL_MESSAGE(2, npairs, "rd fits in one metadata pair; raise RD_ENTRIES");
+    TEST_ASSERT_NOT_EQUAL(pairs[1][0], pairs[1][1]);
+    for (int i = 0; i < 2; i++) {
+        TEST_ASSERT_FALSE(rd_pair_has(pairs[0], pairs[1][i]));
+        TEST_ASSERT_GREATER_THAN(1, pairs[1][i]); /* blocks 0 and 1 hold the superblock */
+    }
+
+    const esp_vfs_littlefs_conf_t conf = {
+        .base_path = littlefs_base_path,
+        .partition_label = littlefs_test_partition_label,
+        .format_if_mount_failed = false,
+    };
+    TEST_ESP_OK(esp_vfs_littlefs_register(&conf));
+
+    DIR *dir = opendir(dir_path);
+    TEST_ASSERT_NOT_NULL(dir);
+    struct dirent entry;
+    struct dirent *out = NULL;
+    TEST_ASSERT_EQUAL(0, readdir_r(dir, &entry, &out));
+    TEST_ASSERT_NOT_NULL(out);
+    rd_entry_name(name, sizeof(name), 0);
+    TEST_ASSERT_EQUAL_STRING(name, entry.d_name);
+
+    /* Erase both blocks of the second pair. littlefs falls back to the other
+     * block of a pair when one is bad, so the pair is unreadable only when
+     * neither block holds a valid commit. The mount read every pair, but
+     * opendir() and readdir_r() above last read pair 0 through the single
+     * read cache, so nothing of the second pair is cached. */
+    const esp_partition_t *part = get_test_data_partition();
+    TEST_ASSERT_NOT_NULL(part);
+    uint8_t *block = malloc(cfg.block_size);
+    TEST_ASSERT_NOT_NULL(block);
+    for (int i = 0; i < 2; i++) {
+        const size_t offset = pairs[1][i] * cfg.block_size;
+        TEST_ESP_OK(esp_partition_erase_range(part, offset, cfg.block_size));
+        TEST_ESP_OK(esp_partition_read(part, offset, block, cfg.block_size));
+        for (size_t j = 0; j < cfg.block_size; j++) {
+            TEST_ASSERT_EQUAL_HEX8(0xff, block[j]);
+        }
+    }
+    free(block);
+
+    /* The rest of pair 0 still reads; the step into the second pair fails. */
+    int count = 1;
+    int rc;
+    errno = 0;
+    while ((rc = readdir_r(dir, &entry, &out)) == 0 && out != NULL) {
+        rd_entry_name(name, sizeof(name), count);
+        TEST_ASSERT_EQUAL_STRING(name, entry.d_name);
+        count++;
+    }
+    TEST_ASSERT_EQUAL(EBADMSG, rc);
+    TEST_ASSERT_EQUAL(EBADMSG, errno);
+    TEST_ASSERT_EQUAL(pair_entries[0], count);
+    TEST_ASSERT_EQUAL(0, closedir(dir));
+
+    test_teardown();
+}
+
 TEST_CASE("can opendir root directory of FS", "[littlefs]")
 {
     test_setup();
