@@ -39,6 +39,11 @@ void test_littlefs_create_file_with_text(const char* name, const char* text);
 void test_littlefs_read_file(const char* filename);
 void test_littlefs_read_file_with_content(const char* filename, const char* expected_content);
 
+/* Fill `cfg` for the raw littlefs API over the test partition, with the
+ * geometry the VFS layer uses. Unregister the VFS first. */
+struct lfs_config;
+void test_littlefs_get_raw_cfg(struct lfs_config *cfg);
+
 void test_setup();
 void test_teardown();
 

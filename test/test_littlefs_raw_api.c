@@ -8,62 +8,6 @@
 #error "LFS_CONFIG was not exported to the consumer"
 #endif
 
-/* Same geometry and callbacks the VFS layer uses for the test partition. */
-static int raw_part_err(esp_err_t err)
-{
-    return err == ESP_OK ? LFS_ERR_OK : LFS_ERR_IO;
-}
-
-static int raw_read(const struct lfs_config *c, lfs_block_t block, lfs_off_t off, void *buffer, lfs_size_t size)
-{
-    return raw_part_err(esp_partition_read(c->context, block * c->block_size + off, buffer, size));
-}
-
-static int raw_prog(const struct lfs_config *c, lfs_block_t block, lfs_off_t off, const void *buffer, lfs_size_t size)
-{
-    return raw_part_err(esp_partition_write(c->context, block * c->block_size + off, buffer, size));
-}
-
-static int raw_erase(const struct lfs_config *c, lfs_block_t block)
-{
-    return raw_part_err(esp_partition_erase_range(c->context, block * c->block_size, c->block_size));
-}
-
-static int raw_sync(const struct lfs_config *c)
-{
-    (void)c;
-    return LFS_ERR_OK;
-}
-
-static void get_test_raw_cfg(struct lfs_config *cfg)
-{
-    const esp_partition_t *part = get_test_data_partition();
-    TEST_ASSERT_NOT_NULL(part);
-
-    memset(cfg, 0, sizeof(*cfg));
-    cfg->context        = (void *)part;
-    cfg->read           = raw_read;
-    cfg->prog           = raw_prog;
-    cfg->erase          = raw_erase;
-    cfg->sync           = raw_sync;
-    cfg->read_size      = CONFIG_LITTLEFS_READ_SIZE;
-    cfg->prog_size      = CONFIG_LITTLEFS_WRITE_SIZE;
-    cfg->cache_size     = CONFIG_LITTLEFS_CACHE_SIZE;
-    cfg->lookahead_size = CONFIG_LITTLEFS_LOOKAHEAD_SIZE;
-    cfg->block_cycles   = CONFIG_LITTLEFS_BLOCK_CYCLES;
-    cfg->block_size     = 4096;
-    cfg->block_count    = part->size / cfg->block_size;
-#if CONFIG_LITTLEFS_MULTIVERSION
-#if CONFIG_LITTLEFS_DISK_VERSION_MOST_RECENT
-    cfg->disk_version = 0;
-#elif CONFIG_LITTLEFS_DISK_VERSION_2_1
-    cfg->disk_version = 0x00020001;
-#elif CONFIG_LITTLEFS_DISK_VERSION_2_0
-    cfg->disk_version = 0x00020000;
-#endif
-#endif
-}
-
 TEST_CASE("raw littlefs headers are exposed to consumers", "[littlefs_raw]")
 {
     /* Declared only in include/lfs_config.h, not in upstream's lfs_util.h. */
@@ -85,7 +29,7 @@ TEST_CASE("raw littlefs API is interchangeable with the VFS layer", "[littlefs_r
 
     struct lfs_config cfg;
     lfs_t lfs;
-    get_test_raw_cfg(&cfg);
+    test_littlefs_get_raw_cfg(&cfg);
     TEST_ASSERT_EQUAL(LFS_ERR_OK, lfs_format(&lfs, &cfg));
     TEST_ASSERT_EQUAL(LFS_ERR_OK, lfs_mount(&lfs, &cfg));
 
