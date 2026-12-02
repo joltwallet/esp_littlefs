@@ -68,6 +68,16 @@ typedef struct {
      * (e.g. `esp_vfs_littlefs_unregister_blockdev`).
      */
     esp_blockdev_handle_t blockdev;
+
+    /**
+     * LittleFS block size for `blockdev`, or 0 for the one described above. A larger block makes
+     * reading a large file much faster, since LittleFS finds each block of a file it reads by
+     * walking the file's block list; every file takes at least one block. It must be a multiple
+     * of the block size described above. A filesystem formatted with one block size does not
+     * mount with another. Formatting a registered filesystem uses it; formatting one that is not
+     * registered uses the one described above. Only a block device takes it.
+     */
+    size_t block_size;
 #endif
 
     uint8_t format_if_mount_failed:1; /**< Format the file system if it fails to mount. */
