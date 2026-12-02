@@ -202,11 +202,12 @@ static void mock_bdl_destroy_handle(esp_blockdev_handle_t handle)
     free(handle);
 }
 
-static esp_err_t try_register_mock_bdl(const mock_bdl_params_t *params,
-                                       bool mount_read_only,
-                                       bool format_if_mount_failed,
-                                       bool reset_media,
-                                       esp_blockdev_handle_t *out_handle)
+static esp_err_t try_register_mock_bdl_with_block_size(const mock_bdl_params_t *params,
+                                                       size_t block_size,
+                                                       bool mount_read_only,
+                                                       bool format_if_mount_failed,
+                                                       bool reset_media,
+                                                       esp_blockdev_handle_t *out_handle)
 {
     esp_blockdev_handle_t handle = NULL;
     esp_err_t err = mock_bdl_create_custom(&handle, params, reset_media);
@@ -219,6 +220,7 @@ static esp_err_t try_register_mock_bdl(const mock_bdl_params_t *params,
         .partition_label = NULL,
         .partition = NULL,
         .blockdev = handle,
+        .block_size = block_size,
         .dont_mount = false,
         .read_only = mount_read_only,
         .format_if_mount_failed = format_if_mount_failed,
@@ -240,6 +242,15 @@ static esp_err_t try_register_mock_bdl(const mock_bdl_params_t *params,
         *out_handle = NULL;
     }
     return err;
+}
+
+static esp_err_t try_register_mock_bdl(const mock_bdl_params_t *params,
+                                       bool mount_read_only,
+                                       bool format_if_mount_failed,
+                                       bool reset_media,
+                                       esp_blockdev_handle_t *out_handle)
+{
+    return try_register_mock_bdl_with_block_size(params, 0, mount_read_only, format_if_mount_failed, reset_media, out_handle);
 }
 
 static void assert_mock_bdl_register_result(const mock_bdl_params_t *params,
@@ -541,6 +552,65 @@ TEST_CASE("bdl logical sector size uses lcm(read,write)", "[littlefs_bdl_geom]")
 
     TEST_ESP_OK(esp_vfs_littlefs_unregister_blockdev(handle));
     mock_bdl_destroy_handle(handle);
+}
+
+TEST_CASE("bdl classic block size can be a multiple of the erase size", "[littlefs_bdl_geom]")
+{
+    mock_bdl_params_t p = mock_bdl_default_params();
+    p.disk_size = MOCK_BDL_TEST_DISK_SIZE;
+
+    esp_blockdev_handle_t handle = NULL;
+    TEST_ASSERT_EQUAL(ESP_OK, try_register_mock_bdl_with_block_size(&p, MOCK_BDL_TEST_ERASE_SIZE * 2, false, true, true, &handle));
+    TEST_ASSERT_NOT_NULL(handle);
+
+    mock_bdl_ctx_t *ctx = (mock_bdl_ctx_t *)handle->ctx;
+    TEST_ASSERT_NOT_NULL(ctx);
+    TEST_ASSERT_GREATER_THAN(0, ctx->erase_calls);
+    TEST_ASSERT_EQUAL(MOCK_BDL_TEST_ERASE_SIZE * 2, ctx->last_erase_len);
+
+    TEST_ESP_OK(esp_vfs_littlefs_unregister_blockdev(handle));
+    mock_bdl_destroy_handle(handle);
+}
+
+TEST_CASE("bdl logical block size can be a multiple of lcm(read,write)", "[littlefs_bdl_geom]")
+{
+    mock_bdl_params_t p = mock_bdl_default_params();
+    p.erase_before_write = false;
+    p.and_type_write = false;
+    p.read_size = 128;
+    p.write_size = 128;
+    p.disk_size = MOCK_BDL_TEST_DISK_SIZE;
+    p.strict_erase_alignment = false;
+
+    esp_blockdev_handle_t handle = NULL;
+    TEST_ASSERT_EQUAL(ESP_OK, try_register_mock_bdl_with_block_size(&p, 1024, false, true, true, &handle));
+    TEST_ASSERT_NOT_NULL(handle);
+
+    mock_bdl_ctx_t *ctx = (mock_bdl_ctx_t *)handle->ctx;
+    TEST_ASSERT_NOT_NULL(ctx);
+    TEST_ASSERT_GREATER_THAN(0, ctx->erase_calls);
+    TEST_ASSERT_EQUAL(1024, ctx->last_erase_len);
+
+    TEST_ESP_OK(esp_vfs_littlefs_unregister_blockdev(handle));
+    mock_bdl_destroy_handle(handle);
+}
+
+TEST_CASE("bdl block size that is not a multiple of the device's is rejected", "[littlefs_bdl_geom]")
+{
+    mock_bdl_params_t p = mock_bdl_default_params();
+    p.disk_size = MOCK_BDL_TEST_DISK_SIZE;
+    TEST_ASSERT_EQUAL(ESP_ERR_INVALID_ARG,
+        try_register_mock_bdl_with_block_size(&p, MOCK_BDL_TEST_ERASE_SIZE * 3 / 2, false, true, true, NULL));
+}
+
+TEST_CASE("bdl filesystem does not mount with another block size", "[littlefs_bdl_geom]")
+{
+    mock_bdl_params_t p = mock_bdl_default_params();
+    p.disk_size = MOCK_BDL_TEST_DISK_SIZE;
+
+    TEST_ASSERT_EQUAL(ESP_OK, try_register_mock_bdl_with_block_size(&p, MOCK_BDL_TEST_ERASE_SIZE * 2, false, true, true, NULL));
+    TEST_ASSERT_NOT_EQUAL(ESP_OK, try_register_mock_bdl_with_block_size(&p, 0, false, false, false, NULL));
+    TEST_ASSERT_EQUAL(ESP_OK, try_register_mock_bdl_with_block_size(&p, MOCK_BDL_TEST_ERASE_SIZE * 2, false, false, false, NULL));
 }
 
 TEST_CASE("duplicate blockdev registration keeps existing mount intact", "[littlefs_bdl_geom]")

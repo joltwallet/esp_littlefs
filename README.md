@@ -104,6 +104,9 @@ Slight differences between this configuration and SPIFFS's configuration is in t
 1. `max_files` field doesn't exist since we removed the file limit, thanks to @X-Ryl669
 2. `grow_on_mount` will expand an existing filesystem to fill the partition. Defaults to `false`.
     * LittleFS filesystems can only grow, they cannot shrink.
+3. `block_size` sets the LittleFS block size for a block device, as a multiple of its own. Defaults to `0`, the device's own (an SD card's 512-byte sector, for example).
+    * LittleFS finds each block of a file it reads by walking the file's block list, so small blocks make reading a large file slow: on an SD card block device at 512-byte blocks, a few MB read at tens of kB/s. Larger blocks (e.g. 32 KB) bring that close to the card's speed, at the cost of every file taking at least one block.
+    * A filesystem formatted with one block size does not mount with another.
 
 ### Using the raw LittleFS API
 

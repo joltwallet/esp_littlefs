@@ -133,7 +133,7 @@ static esp_err_t esp_littlefs_get_empty(int *index);
 static void      esp_littlefs_free(esp_littlefs_t ** efs);
 static int       esp_littlefs_flags_conv(int m);
 #if ESP_LITTLEFS_HAS_BLOCKDEV
-static esp_err_t esp_littlefs_init_blockdev(esp_littlefs_t** efs, esp_blockdev_handle_t blockdev, bool read_only);
+static esp_err_t esp_littlefs_init_blockdev(esp_littlefs_t** efs, esp_blockdev_handle_t blockdev, size_t requested_block_size, bool read_only);
 #endif
 
 #if CONFIG_LITTLEFS_USE_MTIME
@@ -1043,6 +1043,26 @@ static void esp_littlefs_take_efs_lock(void) {
     xSemaphoreTake(_efs_lock, portMAX_DELAY);
 }
 
+#if ESP_LITTLEFS_HAS_BLOCKDEV
+/**
+ * The block size to use: the device's own where none is requested, else the requested one,
+ * which must be a multiple of the device's.
+ */
+static esp_err_t esp_littlefs_pick_block_size(size_t requested, size_t device, size_t *block_size)
+{
+    if (requested == 0) {
+        *block_size = device;
+        return ESP_OK;
+    }
+    if (device == 0 || requested % device != 0) {
+        ESP_LOGE(ESP_LITTLEFS_TAG, "block_size (%u) must be a multiple of the device's block size (%u)",
+                 (unsigned)requested, (unsigned)device);
+        return ESP_ERR_INVALID_ARG;
+    }
+    *block_size = requested;
+    return ESP_OK;
+}
+#endif
 
 #ifdef CONFIG_LITTLEFS_SDMMC_SUPPORT
 static esp_err_t esp_littlefs_init_sdcard(esp_littlefs_t** efs, sdmmc_card_t* sdcard, bool read_only)
@@ -1151,7 +1171,7 @@ static size_t esp_littlefs_bdl_pick_cache_size(size_t block_sz, size_t read_sz, 
     return c;
 }
 
-static esp_err_t esp_littlefs_init_blockdev(esp_littlefs_t** efs, esp_blockdev_handle_t blockdev, bool read_only)
+static esp_err_t esp_littlefs_init_blockdev(esp_littlefs_t** efs, esp_blockdev_handle_t blockdev, size_t requested_block_size, bool read_only)
 {
     const esp_blockdev_flags_t *f = &blockdev->device_flags;
     const esp_blockdev_ops_t *ops = blockdev->ops;
@@ -1255,6 +1275,11 @@ static esp_err_t esp_littlefs_init_blockdev(esp_littlefs_t** efs, esp_blockdev_h
                      (uint64_t)g->disk_size, (unsigned)erase_size, (unsigned)read_size, (unsigned)write_size);
             return ESP_ERR_INVALID_ARG;
         }
+    }
+
+    esp_err_t err = esp_littlefs_pick_block_size(requested_block_size, erase_size, &erase_size);
+    if (err != ESP_OK) {
+        return err;
     }
 
     if (read_size > erase_size || write_size > erase_size) {
@@ -1477,6 +1502,13 @@ static esp_err_t esp_littlefs_init(const esp_vfs_littlefs_conf_t* conf, int *ind
 
 #ifdef CONFIG_LITTLEFS_SDMMC_SUPPORT
 	if (conf->sdcard) {
+#if ESP_LITTLEFS_HAS_BLOCKDEV
+        if (conf->block_size != 0) {
+            ESP_LOGE(ESP_LITTLEFS_TAG, "block_size applies only to a block device");
+            err = ESP_ERR_INVALID_ARG;
+            goto exit;
+        }
+#endif
         err = esp_littlefs_init_sdcard(&efs, conf->sdcard, conf->read_only);
         if(err != ESP_OK) {
             goto exit;
@@ -1485,13 +1517,20 @@ static esp_err_t esp_littlefs_init(const esp_vfs_littlefs_conf_t* conf, int *ind
 #endif
 #if ESP_LITTLEFS_HAS_BLOCKDEV
     if (conf->blockdev) {
-        err = esp_littlefs_init_blockdev(&efs, conf->blockdev, conf->read_only);
+        err = esp_littlefs_init_blockdev(&efs, conf->blockdev, conf->block_size, conf->read_only);
         if (err != ESP_OK) {
             goto exit;
         }
     } else
 #endif
     {
+#if ESP_LITTLEFS_HAS_BLOCKDEV
+        if (conf->block_size != 0) {
+            ESP_LOGE(ESP_LITTLEFS_TAG, "block_size applies only to a block device");
+            err = ESP_ERR_INVALID_ARG;
+            goto exit;
+        }
+#endif
         uint32_t flash_page_size = g_rom_flashchip.page_size;
         uint32_t log_page_size = CONFIG_LITTLEFS_PAGE_SIZE;
         if (log_page_size % flash_page_size != 0) {
